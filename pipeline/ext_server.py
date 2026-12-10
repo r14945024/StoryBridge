@@ -3,7 +3,8 @@ a hidden second player that plays the same video ahead of the viewer (up to 4x) 
 
 Usage:
     python pipeline/ext_server.py [--port 8801] [--model ...] [--cache ~/StoryBridge/ext_cache]
-Reach it from the extension over HTTPS (a tunnel, or the Jupyter proxy URL .../proxy/8801/ while logged in).
+Reach it from the extension over HTTPS through the Jupyter proxy URL .../proxy/8801/ (the platform's login guards it).
+It listens on 127.0.0.1 only and has no password of its own: never expose the port directly or through a public tunnel.
 
 API (JSON over POST, CORS open):
   /session {video_id, duration, title}            -> {sid, cached, quality}; a cached video comes back with all its
@@ -2887,15 +2888,17 @@ def reaper(state):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8801)
+    ap.add_argument("--host", default=os.environ.get("STORYBRIDGE_HOST", "127.0.0.1"),
+                    help="address to listen on; the default, this machine only, is what the Jupyter proxy needs")
     ap.add_argument("--model", default=os.environ.get("STORYBRIDGE_VLM_MODEL", "Qwen/Qwen3-VL-8B-Instruct"))
     ap.add_argument("--cache", default=str(Path.home() / "StoryBridge/ext_cache"))
     a = ap.parse_args()
     state = {"sessions": {}, "codes": {}, "model": a.model, "cache": Path(a.cache).expanduser()}
     threading.Thread(target=reaper, args=(state,), daemon=True).start()
     threading.Thread(target=lambda: print(tts.check(), flush=True), daemon=True).start()
-    print(f"StoryBridge extension server on port {a.port} (model {a.model}, cache {state['cache']})", flush=True)
+    print(f"StoryBridge extension server on {a.host}:{a.port} (model {a.model}, cache {state['cache']})", flush=True)
     threading.Thread(target=watchdog, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", a.port), handler(state)).serve_forever()
+    ThreadingHTTPServer((a.host, a.port), handler(state)).serve_forever()
 
 
 if __name__ == "__main__":

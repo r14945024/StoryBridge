@@ -22,7 +22,7 @@ start)
   # VLM_DTYPE: a GPTQ / AWQ int4 checkpoint may need float16; VLM_TP: cards to split the model over (one B70: 1);
   # VLM_EXTRA: any other vLLM flags; VLM_IMAGES: pictures per question (a look sees 4 frames of its shot: live_server
   # MULTI_FRAME)
-  SERVE="python -m vllm.entrypoints.openai.api_server --model $VLM_MODEL --dtype=${VLM_DTYPE:-bfloat16} --host 0.0.0.0 \
+  SERVE="python -m vllm.entrypoints.openai.api_server --model $VLM_MODEL --dtype=${VLM_DTYPE:-bfloat16} --host ${VLM_HOST:-127.0.0.1} \
     --port $VLM_PORT --gpu-memory-utilization $VLM_GPU_UTIL --max-model-len 8192 --block-size 64 --trust-remote-code \
     --tensor-parallel-size ${VLM_TP:-1} --enforce-eager --async-scheduling --limit-mm-per-prompt '{\"image\": ${VLM_IMAGES:-4}}' \
     --scheduling-policy ${VLM_SCHED:-fcfs} ${VLM_EXTRA:-}"

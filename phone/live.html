@@ -116,7 +116,8 @@ function show(line) {
     const ahead = line.seen - line.ready;
     tr.innerHTML = `<td class="n">${fmt(line.seen)}</td>
       <td class="n">${ahead >= 0 ? ahead.toFixed(1) + " s early" : (-ahead).toFixed(1) + " s late"}</td>
-      <td class="n sched"></td><td>${line.key ? "★ " : ""}${line.text}</td><td class="state"></td>`;
+      <td class="n sched"></td><td class="txt"></td><td class="state"></td>`;
+    tr.querySelector(".txt").textContent = (line.key ? "★ " : "") + line.text;   // text, never markup
   }
   tr.querySelector(".sched").textContent = line.say_at != null ? fmt(line.say_at) : "";
   if (!done.has(line.id)) tr.querySelector(".state").textContent = line.state;

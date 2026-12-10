@@ -2522,13 +2522,15 @@ def handler(live):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("video"); ap.add_argument("--port", type=int, default=8800)
+    ap.add_argument("--host", default=os.environ.get("STORYBRIDGE_HOST", "127.0.0.1"),
+                    help="address to listen on; the default, this machine only, is what the Jupyter proxy needs")
     ap.add_argument("--lookahead", type=float, default=15.0, help="seconds analysed ahead of playback (0 = strictly live)")
     ap.add_argument("--play", help="a light copy of the video for the browser (same timing); default: the video itself")
     ap.add_argument("--lang", choices=["en"], default="en"); ap.add_argument("--model", default="qwen3-vl:2b-instruct")
     a = ap.parse_args()
     live = Live(a.video, a.model, a.lang, a.lookahead, a.play)
     print(f"Live Mode (look-ahead {a.lookahead:g} s) on port {a.port}: open <your Jupyter address>/proxy/{a.port}/", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", a.port), handler(live)).serve_forever()
+    ThreadingHTTPServer((a.host, a.port), handler(live)).serve_forever()
 
 
 if __name__ == "__main__":
