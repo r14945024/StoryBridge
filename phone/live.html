@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StoryBridge Live</title>
+<style>
+  :root { --bg: #0b0f17; --fg: #eef1f6; --dim: #8b95a7; --accent: #ffd35c; --ok: #6fdc9a; --warn: #ff9b7a; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.5 system-ui, -apple-system, sans-serif; }
+  main { max-width: 60rem; margin: 0 auto; padding: 20px 16px; }
+  h1 { font-size: 1.25rem; margin: 0 0 2px; }
+  .sub { color: var(--dim); margin: 0 0 14px; }
+  video { width: 100%; background: #000; border-radius: 10px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0; align-items: center; }
+  .pill { padding: 4px 12px; border-radius: 999px; border: 1px solid var(--dim); font-size: .9rem; }
+  .speech { border-color: var(--warn); color: var(--warn); }
+  .quiet { border-color: var(--ok); color: var(--ok); }
+  #now { font-size: 1.35rem; min-height: 2.2em; color: var(--accent); margin: 10px 0; }
+  h2 { font-size: 1rem; color: var(--dim); margin: 18px 0 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #222a38; vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; }
+  td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .spoken { color: var(--ok); } .skipped { color: var(--dim); }
+  [hidden] { display: none !important; }
+  select { font: inherit; background: #121826; color: var(--fg); border: 1px solid var(--dim); border-radius: 8px; padding: 4px; }
+  button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--accent); background: #1b2230; color: var(--accent); cursor: pointer; }
+  details { margin-top: 14px; color: var(--dim); font-size: .85rem; } pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>StoryBridge · Live Mode</h1>
+  <p class="sub" id="sub">Nothing is prepared before you press Play.</p>
+  <video id="v" src="video" controls preload="auto"></video>
+  <div class="row">
+    <span id="sp" class="pill">—</span>
+    <span class="pill" id="ahead">—</span>
+    <span class="pill" id="stats">0 lines</span>
+    <label><input type="checkbox" id="voice" checked> Speak descriptions</label>
+    <label>Mode
+      <select id="mode">
+        <option value="standard">Standard: never pause</option>
+        <option value="key">Extended for key actions: pause if no gap</option>
+        <option value="all">Extended for all: pause if no gap</option>
+      </select></label>
+    <button id="missed" type="button" title="Shortcut: M">What did I miss?</button>
+    <button id="ask" type="button" title="Shortcut: Q">Ask a question</button>
+  </div>
+  <div class="row" id="askbox" hidden>
+    <input id="q" type="text" placeholder="Type a question, e.g. What is he holding?" aria-label="Your question" style="flex:1;min-width:12rem;font:inherit;padding:6px 10px;border-radius:8px;border:1px solid var(--dim);background:#121826;color:var(--fg)">
+    <button id="send" type="button">Ask</button>
+    <button id="mic" type="button" hidden>Speak</button>
+    <button id="resume" type="button">Resume film</button>
+  </div>
+  <div class="row" id="diag" style="font-size:.85rem;color:var(--dim)"></div>
+  <p id="now" aria-live="polite"></p>
+  <h2>Characters met so far</h2>
+  <p id="cast" class="sub">none yet</p>
+  <h2>Descriptions</h2>
+  <table>
+    <thead><tr><th>Moment</th><th>Ready</th><th>Spoken at</th><th>Description</th><th>Result</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <details><summary>What the system checked (latest)</summary><pre id="log"></pre></details>
+  <details><summary>Text on screen (titles, time cards such as "40 years later"): every check</summary><pre id="textlog"></pre></details>
+</main>
+<script>
+// Every 0.5 s (one request at a time, so polls never queue up behind the video's own requests): tell the server
+// where the video is; get the lines with their scheduled times and the dialogue known ahead.
+// Every 0.1 s, locally: speak a line at its time only if it fits WHOLE before the next dialogue. A line that has
+// started always finishes (half a sentence is worse than none); overlaps are only counted, for the record.
+const STALE = 5;
+const v = document.getElementById("v"), $ = (id) => document.getElementById(id);
+const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+let rows = new Map(), done = new Set(), speaking = null, seeked = false, talk = 0;
+let rtt = 0, stalls = 0, S = null, wps = null, overlapTotal = 0, spokenCount = 0, clear = new Set(), told = new Set();
+let lag = 0.3;                                     // seconds from "speak" to the first sound of this browser's voice
+
+// how fast this browser's voice really speaks, and how long it takes to start, measured silently (volume 0) at the
+// first Play (browsers allow speech only after a click): a line planned for a 3-s gap must also take 3 s to say
+let calibrated = false;
+function calibrate() {
+  if (calibrated) return; calibrated = true;
+  try {
+    const probe = "A man in a dark coat walks slowly across the old stone bridge at night.";
+    const u = new SpeechSynthesisUtterance(probe); u.lang = "en-US"; u.rate = 1.1; u.volume = 0;
+    let t0 = 0; const asked = performance.now();
+    u.onstart = () => { t0 = performance.now(); lag = Math.min(0.8, Math.max(0, (t0 - asked) / 1000)); };
+    u.onend = () => { if (t0) { const r = probe.split(/\s+/).length / ((performance.now() - t0) / 1000); if (r > 1.2 && r < 5) wps = r; } };
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+// the film is a little quieter while a description is spoken (and back to its own level after)
+let vol = null;
+const duck = (on) => {
+  if (on && vol == null) { vol = v.volume; v.volume = Math.min(vol, 0.35); }
+  else if (!on && vol != null) { v.volume = vol; vol = null; }
+};
+
+v.addEventListener("waiting", () => { if (!v.seeking) stalls++; });
+v.addEventListener("seeking", () => { seeked = true; speechSynthesis.cancel(); duck(false); speaking = null; });
+let held = false;                                  // the film is paused by the system (extended description / question)
+v.addEventListener("pause", () => { if (!held) { speechSynthesis.cancel(); duck(false); speaking = null; } });
+// iPhone Safari lets a page speak only after a real tap on the page (the video's own controls may not count)
+document.addEventListener("click", calibrate, { once: true });
+document.addEventListener("touchend", calibrate, { once: true });
+v.addEventListener("play", () => { calibrate(); if (held) { held = false; speechSynthesis.cancel(); speaking = null; } });
+try { $("mode").value = localStorage.getItem("sb-mode") || "standard"; } catch (e) {}
+$("mode").addEventListener("change", () => { try { localStorage.setItem("sb-mode", $("mode").value); } catch (e) {} });
+
+function show(line) {
+  let tr = rows.get(line.id);
+  if (!tr) {
+    tr = document.createElement("tr"); rows.set(line.id, tr); $("rows").prepend(tr);
+    const ahead = line.seen - line.ready;
+    tr.innerHTML = `<td class="n">${fmt(line.seen)}</td>
+      <td class="n">${ahead >= 0 ? ahead.toFixed(1) + " s early" : (-ahead).toFixed(1) + " s late"}</td>
+      <td class="n sched"></td><td>${line.key ? "★ " : ""}${line.text}</td><td class="state"></td>`;
+  }
+  tr.querySelector(".sched").textContent = line.say_at != null ? fmt(line.say_at) : "";
+  if (!done.has(line.id)) tr.querySelector(".state").textContent = line.state;
+}
+const mark = (id, s, cls) => { done.add(id); const c = rows.get(id)?.querySelector(".state"); if (c) { c.textContent = s; c.className = "state " + cls; } };
+const inSpeech = (t) => (S?.speech_ahead || []).some(([a, b]) => a <= t && t < b);
+const nextSpeech = (t) => Math.min(Infinity, ...(S?.speech_ahead || []).filter(([a, b]) => b > t).map(([a]) => Math.max(a, t)));
+
+function say(line) {
+  const text = line.say || line.text;
+  const u = new SpeechSynthesisUtterance(text), words = text.split(/\s+/).length;
+  u.lang = "en-US"; u.rate = 1.1;
+  const sp = { line, start: v.currentTime, wall: performance.now(), overlap: 0 };
+  u.onstart = () => { sp.voiced = performance.now(); };
+  u.onend = u.onerror = () => {
+    if (sp.voiced) {                               // keep learning the real speed of this browser's voice
+      const r = words / ((performance.now() - sp.voiced) / 1000);
+      if (r > 1.2 && r < 5) wps = wps ? 0.7 * wps + 0.3 * r : r;
+    }
+    duck(false);
+    if (speaking === sp) speaking = null;
+    spokenCount++; overlapTotal += sp.overlap;
+    if (sp.overlap <= 0.05) clear.add(line.id);
+    mark(line.id, sp.overlap > 0.05 ? `spoken at ${fmt(sp.start)} · overlapped dialogue ${sp.overlap.toFixed(1)} s` :
+         `spoken at ${fmt(sp.start)} · clear of dialogue`, sp.overlap > 0.05 ? "skipped" : "spoken");
+  };
+  speaking = sp; duck(true); speechSynthesis.speak(u);
+  $("now").textContent = text; mark(line.id, "speaking…", "spoken");
+}
+
+// Extended description: a line with no gap to fit in (key actions only, or all) pauses the film at the end of
+// the dialogue line that covers it (or at once, if that is more than 5 s away), is spoken, and the film resumes.
+let pauseAt = new Map();
+function extended(t) {
+  const mode = $("mode").value;
+  if (mode === "standard") return false;
+  for (const l of S.lines) {
+    if (done.has(l.id) || l.seen > t || (mode === "key" && !l.key)) continue;
+    const fits = l.say_at != null && l.say_at - l.seen <= 4 && !l.recap;
+    if (fits || t - l.seen > 15) continue;                   // told in a gap anyway / too long ago
+    if (!pauseAt.has(l.id)) {
+      const cover = (S.speech_ahead || []).find(([a, b]) => a <= t && t < b);
+      pauseAt.set(l.id, cover && cover[1] - t <= 5 ? cover[1] - 0.1 : t);
+    }
+    if (t < pauseAt.get(l.id)) continue;
+    held = true; v.pause(); speechSynthesis.cancel(); speaking = null;
+    if (mode === "all") { narrate(l, t); return true; }
+    const u = new SpeechSynthesisUtterance(l.text);
+    u.lang = "en-US"; u.rate = 1.1;
+    u.onend = u.onerror = () => { if (held) { v.play(); } };
+    done.add(l.id); speechSynthesis.speak(u);
+    $("now").textContent = l.text; mark(l.id, `spoken with the film paused at ${fmt(t)}`, "spoken"); clear.add(l.id);
+    return true;
+  }
+  return false;
+}
+
+// Extended for all: every line of the last 30 s that was not told (and will not be told in a gap soon), up to
+// four, told as one connected narration while the film waits. The server rewrites them without adding facts;
+// if its check fails it returns the lines as they are.
+async function narrate(trigger, t) {
+  const soon = (x) => x.say_at != null && x.say_at > t && x.say_at - x.seen <= 4 && !x.recap;
+  const group = S.lines.filter((x) => !done.has(x.id) && x.seen <= t && t - x.seen <= 30 && !soon(x))
+    .sort((a, b) => a.seen - b.seen).slice(-4);
+  if (!group.some((x) => x.id === trigger.id)) group.push(trigger);
+  group.forEach((x) => { done.add(x.id); mark(x.id, "narrating…", "spoken"); });
+  $("now").textContent = "…";
+  let r = { text: group.map((x) => x.text).join(" "), fallback: true };
+  try {
+    const q = await fetch("narrate", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: group.map((x) => x.id) }) });
+    r = await q.json();
+  } catch (e) {}
+  const how = group.length === 1 ? "spoken" : r.fallback ? "read one by one" : `narrated with ${group.length - 1} other line(s)`;
+  group.forEach((x) => { mark(x.id, `${how}, film paused at ${fmt(t)}`, "spoken"); clear.add(x.id); });
+  $("now").textContent = r.text;
+  const u = new SpeechSynthesisUtterance(r.text); u.lang = "en-US"; u.rate = 1.1;
+  u.onend = u.onerror = () => { if (held) v.play(); };
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+
+function local() {                                  // 10 times a second, without waiting for the server
+  if (!S || v.paused || !$("voice").checked) return;
+  const t = v.currentTime;
+  if (!speaking && extended(t)) return;
+  if (speaking) {                                  // never cut: lines start only when they fit, so this counts
+    if (S.lookahead > 0 ? inSpeech(t) : S.speech) speaking.overlap += 0.1;   // dialogue nobody knew of
+    return;
+  }
+  if (S.lookahead > 0) {
+    for (const l of S.lines) {
+      if (done.has(l.id) || l.say_at == null) continue;
+      if (t < l.say_at - 0.05 - lag) continue;          // start early by the voice's own delay
+      const late = t - l.say_at, room = nextSpeech(t) - t;
+      if (late > 0.6) { mark(l.id, "missed its time", "skipped"); continue; }
+      if (!S.valid.includes(l.id) && !l.recap) { mark(l.id, "skipped: scene changed", "skipped"); continue; }
+      // it must fit whole: a description that would be cut off is not started at all
+      if (room < (l.dur || 2)) { mark(l.id, `skipped: ${room.toFixed(1)} s before dialogue, needs ${(l.dur || 2).toFixed(1)} s`, "skipped"); continue; }
+      say(l); break;
+    }
+  } else {
+    for (const l of S.lines) {
+      if (done.has(l.id)) continue;
+      if (!S.valid.includes(l.id)) { mark(l.id, "skipped: scene changed", "skipped"); continue; }
+      if (t - l.seen > STALE) { mark(l.id, "skipped: too late", "skipped"); continue; }
+      if (S.speech) continue;
+      // strictly live, nothing is known ahead except what VAD has already heard: still only if it can fit whole
+      const need = (l.text.split(/\s+/).length + 2) / (wps || 2.4) * 1.1 + lag + 0.4;
+      if (nextSpeech(t) - t < need) continue;
+      say(l); break;
+    }
+  }
+}
+
+// The listener asks: the descriptions of the last 90 s that could not be told in time (dialogue covered them),
+// key actions first, at most three, each with its moment. The film keeps playing, a little quieter meanwhile.
+function missed() {
+  if (!S) return;
+  const t = v.currentTime;
+  const todo = S.lines.filter((l) => l.seen <= t && t - l.seen < 90 && !clear.has(l.id) && !told.has(l.id) &&
+                                     !(l.say_at != null && l.say_at > t))
+    .sort((a, b) => (b.key - a.key) || (b.seen - a.seen)).slice(0, 3).sort((a, b) => a.seen - b.seen);
+  speechSynthesis.cancel(); speaking = null;
+  if (!todo.length) { speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance("Nothing was missed."), { lang: "en-US" })); return; }
+  const vol = v.volume; v.volume = Math.min(vol, 0.3);
+  todo.forEach((l, i) => {
+    const m = Math.floor(l.seen / 60), s = Math.floor(l.seen % 60);
+    const u = new SpeechSynthesisUtterance(`At ${m} ${s < 10 ? "oh " + s : s}: ${l.text}`);
+    u.lang = "en-US"; u.rate = 1.1;
+    if (i === todo.length - 1) u.onend = u.onerror = () => { v.volume = vol; };
+    told.add(l.id); mark(l.id, `told on request at ${fmt(t)}`, "spoken");
+    speechSynthesis.speak(u);
+  });
+  $("now").textContent = todo.map((l) => `${fmt(l.seen)} ${l.text}`).join("  ·  ");
+}
+$("missed").addEventListener("click", missed);
+
+// Ask: the film pauses, the question goes with the current time; the answer is spoken; "Resume film" (or
+// Escape) plays on. Voice input uses the browser's speech recognition where there is one (Chrome sends the
+// audio to its own service); typing always works.
+function sayText(s, then) {
+  const u = new SpeechSynthesisUtterance(s); u.lang = "en-US"; u.rate = 1.1;
+  if (then) u.onend = u.onerror = then;
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+function openAsk() {
+  if (!v.paused) { held = true; v.pause(); }
+  speechSynthesis.cancel(); speaking = null;
+  $("askbox").hidden = false; $("q").value = ""; $("q").focus();
+}
+async function sendAsk() {
+  const question = $("q").value.trim();
+  if (!question) return;
+  $("now").textContent = `You asked: ${question} · thinking…`;
+  sayText("Let me look.");
+  try {
+    const r = await fetch("ask", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ t: v.currentTime, question }) });
+    const a = await r.json();
+    $("now").textContent = `Q: ${question}  A: ${a.answer}` +
+      (a.looked_at && a.looked_at.length ? `  (looked at ${a.looked_at.join(", ")} and now)` : "") +
+      (a.error ? `  (error: ${a.error})` : "");
+    sayText(a.answer);
+  } catch (e) { sayText("Sorry, the server did not answer."); }
+  $("q").value = ""; $("q").focus();
+}
+function resume() { $("askbox").hidden = true; speechSynthesis.cancel(); held = false; v.play(); }
+$("ask").addEventListener("click", openAsk);
+$("send").addEventListener("click", sendAsk);
+$("resume").addEventListener("click", resume);
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") sendAsk(); if (e.key === "Escape") resume(); });
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SR) {
+  $("mic").hidden = false;
+  $("mic").addEventListener("click", () => {
+    const rec = new SR(); rec.lang = "en-US"; rec.interimResults = false;
+    rec.onresult = (e) => { $("q").value = e.results[0][0].transcript; sendAsk(); };
+    rec.onerror = () => sayText("I did not catch that. You can type the question.");
+    speechSynthesis.cancel(); rec.start(); $("now").textContent = "Listening…";
+  });
+}
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, textarea, select")) return;
+  if (e.key === "m" || e.key === "M") missed();
+  if (e.key === "q" || e.key === "Q") { e.preventDefault(); openAsk(); }
+});
+
+function diag() {
+  const t = v.currentTime; let buf = 0;
+  for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t && t <= v.buffered.end(i)) buf = v.buffered.end(i) - t;
+  const lead = S ? S.analysed_to - t : 0;
+  $("diag").textContent = [`video buffer ${buf.toFixed(0)} s`, `stalls ${stalls}`, `server reply ${rtt.toFixed(0)} ms`,
+    S ? `analysis ${S.cost_ms} ms per second of film (${S.reused}/${S.analysed} frames reused, ${S.returns || 0} camera angles recognised)` : "",
+    S ? (lead < 0 ? `analysis ${(-lead).toFixed(0)} s BEHIND playback` : `analysis ${lead.toFixed(0)} s ahead`) : "",
+    `voice ${wps ? wps.toFixed(1) : "?"} words/s`,
+    `overlap with dialogue ${overlapTotal.toFixed(1)} s over ${spokenCount} lines`,
+    S && Object.keys(S.drops).length ? "dropped: " + Object.entries(S.drops).map(([k, n]) => `${k} ${n}`).join(", ") : ""]
+    .filter(Boolean).join(" · ");
+}
+
+async function tick() {
+  try {
+    const r = await fetch("tick", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ t: v.currentTime, playing: !v.paused && !v.ended, seeked, wps }) });
+    seeked = false;
+    S = await r.json();
+    $("sub").textContent = S.lookahead > 0
+      ? `Look-ahead ${S.lookahead} s: like a streaming buffer, the system analyses a little ahead of what you watch. Nothing was prepared before Play.`
+      : "Strictly live: the system sees each frame only as it plays. Nothing was prepared before Play.";
+    $("ahead").textContent = `analysed to ${fmt(S.analysed_to)}`;
+    $("sp").textContent = S.speech ? "Dialogue" : "Silence";
+    $("sp").className = "pill " + (S.speech ? "speech" : "quiet");
+    $("log").textContent = S.log.join("\n");
+    $("cast").textContent = S.cast.length ? S.cast.map((c) => `${c.name ? c.name + " = " : ""}${c.id} (seen ${c.seen} s): ${c.label || (c.why ? "no label, " + c.why : `collecting looks ${c.crops}/3`)}`).join(" · ") : "none yet";
+    if (S.text_log) $("textlog").textContent = S.text_log.length ? S.text_log.join("\n") : "no shot checked yet";
+    S.lines.forEach(show);
+    const spoken = [...rows.values()].filter((tr) => tr.querySelector(".spoken")).length;
+    $("stats").textContent = `${S.lines.length} lines · ${spoken} spoken clear`;
+  } catch (e) { $("sp").textContent = "server not reachable"; }
+}
+
+async function poll() {
+  const t0 = performance.now();
+  await tick();
+  rtt = 0.7 * rtt + 0.3 * (performance.now() - t0); diag();
+  setTimeout(poll, Math.max(100, 500 - (performance.now() - t0)));
+}
+poll();
+setInterval(local, 100);
+</script>
+</body>
+</html>

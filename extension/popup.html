@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StoryBridge</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; width: 300px; margin: 12px; color: #1b1b1b; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  label { display: block; margin: 10px 0 2px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: 4px 6px; }
+  .hint { color: #666; font-size: 12px; margin: 4px 0 0; }
+  #ok { margin-top: 8px; min-height: 1.2em; }
+  #ok.good { color: #127a3c; } #ok.bad { color: #b42318; }
+  button { margin-top: 10px; font: inherit; padding: 5px 10px; }
+</style>
+</head>
+<body>
+  <h1>StoryBridge</h1>
+  <label for="server">Server address</label>
+  <input id="server" type="url" placeholder="https://…/proxy/8801/">
+  <p class="hint">The StoryBridge server (ext_server.py), e.g. your Jupyter address with /proxy/8801/ at the end.</p>
+  <button id="test" type="button">Save and test</button>
+  <p id="ok" role="status"></p>
+  <p class="hint">The language and where descriptions are spoken are chosen in the StoryBridge bar under each YouTube
+  video; your last choice is remembered.</p>
+  <script src="popup.js"></script>
+</body>
+</html>

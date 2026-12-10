@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StoryBridge on your phone</title>
+<style>
+  :root { --bg: #000; --fg: #f2f2f2; --dim: #9a9a9a; --accent: #ffd35c; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 20px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  .sub { color: var(--dim); margin: 0 0 20px; font-size: 1rem; }
+  button { width: 100%; min-height: 76px; font-size: 1.3rem; font-weight: 700; border-radius: 16px; border: 2px solid var(--accent);
+           background: #111; color: var(--accent); margin: 8px 0; }
+  button:focus-visible, input:focus-visible { outline: 4px solid #fff; outline-offset: 3px; }
+  label { display: block; color: var(--dim); margin: 12px 0 4px; font-size: 1rem; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: 12px; border-radius: 12px; border: 2px solid var(--dim);
+          background: #111; color: var(--fg); }
+  #code { font: 700 2rem ui-monospace, Menlo, monospace; letter-spacing: .5em; text-align: center; }
+  #status { font-size: 1.25rem; margin: 18px 0 6px; }
+  #clock { color: var(--dim); font-variant-numeric: tabular-nums; }
+  #line { margin-top: 16px; min-height: 3em; font-size: 1.15rem; color: var(--accent); }
+  .small { color: var(--dim); font-size: .8rem; margin-top: 24px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>StoryBridge</h1>
+  <p class="sub">Descriptions on this phone, for a YouTube video playing on your computer. The film's sound stays on the
+    computer; put the phone's earbud in.</p>
+  <form id="pairf">
+    <label for="code">The 4-digit code under the YouTube video</label>
+    <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+    <button id="connect" type="submit">Connect</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="ctl" hidden>
+    <button id="ask" type="button">Ask about the picture</button>
+    <button id="pp" type="button">Pause the film</button>
+    <button id="voice" type="button" aria-pressed="true">Descriptions on</button>
+  </div>
+  <div id="askbox" hidden>
+    <label for="q">Your question</label>
+    <input id="q" type="text" enterkeyhint="send">
+    <button id="send" type="button">Ask</button>
+    <button id="mic" type="button" hidden>Say the question</button>
+    <button id="resume" type="button">Resume the film</button>
+  </div>
+  <p id="clock" aria-hidden="true"></p>
+  <p id="line" aria-hidden="true"></p>
+  <p class="small">Keep this screen on (turn the brightness down if you like): a phone stops a web page when its screen
+    locks. Descriptions play only in gaps between dialogue.</p>
+  <p class="small" id="diag" aria-hidden="true"></p>
+</main>
+<script>/*SPEAKER*/</script>
+<script>
+// The phone joins the viewer's session on the StoryBridge server (ext_server.py) with the code the YouTube
+// extension shows. Every 0.4 s it asks where the film is (the computer's player reports it twice a second; the
+// server adds the time since) and what the descriptions and dialogue gaps are; every 0.1 s it decides, here, what
+// to say, with the extension's own rules (speaker.js, put into this page by the server: one copy for both).
+// Pausing for a question is asked of the computer's player through the server.
+const $ = (id) => document.getElementById(id);
+const qs = new URLSearchParams(location.search);
+const token = qs.get("token");                       // a Jupyter access token in the link, if the server needs one
+const url = (path) => path + (token ? "?token=" + encodeURIComponent(token) : "");
+async function api(path, body) {
+  try {
+    const r = await fetch(url(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const j = await r.json().catch(() => ({ error: `the server answered ${r.status}` }));
+    return { status: r.status, ...j };
+  } catch (e) { return { error: "cannot reach the server" }; }
+}
+const fmt = (t) => { t = Math.max(0, t || 0); return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`; };
+if (qs.get("code")) $("code").value = qs.get("code").replace(/\D/g, "").slice(0, 4);
+
+// ---- the voice ------------------------------------------------------------------------------------------------
+let S = null, sid = null, wps = null, cps = null, lag = 0.3, voice = true, speakingNow = false;
+const zhOn = () => (S ? S.lang === "zh" : /^zh/i.test(navigator.language));
+const T = (en, zh_) => (zhOn() ? zh_ : en);
+function calibrate() {                               // how fast the voice speaks: the server's audio has a known length
+  const probe = "A man in a dark coat walks slowly across the old stone bridge at night.";
+  const zp = "一名穿著深色外套的男子，在夜裡慢慢走過古老的石橋。";
+  voiceOut.load(probe).then((b) => {
+    if (!b) return browserCalibration();
+    wps = probe.split(/\s+/).length / b.speech; lag = 0.05;
+    voiceOut.load(zp).then((z) => { if (z) cps = zhUnits(zp) / z.speech; });
+  });
+}
+function browserCalibration() {                       // silently (volume 0): this phone's own voice, if the server has none
+  try {
+    const probe = "A man in a dark coat walks slowly across the old stone bridge at night.";
+    const [u] = utterances(probe, 0);
+    let t0 = 0; const asked = performance.now();
+    u.onstart = () => { t0 = performance.now(); lag = Math.min(0.8, Math.max(0, (t0 - asked) / 1000)); };
+    u.onend = () => { if (t0) { const r = probe.split(/\s+/).length / ((performance.now() - t0) / 1000); if (r > 1.2 && r < 5) wps = r; } };
+    speechSynthesis.speak(u);
+    const zp = "一名穿著深色外套的男子，在夜裡慢慢走過古老的石橋。";
+    if (pickVoice("zh")) {
+      const [z] = utterances(zp, 0);
+      let z0 = 0; z.onstart = () => { z0 = performance.now(); };
+      z.onend = () => { if (z0) { const r = zhUnits(zp) / ((performance.now() - z0) / 1000); if (r > 1.5 && r < 9) cps = r; } };
+      speechSynthesis.speak(z);
+    }
+  } catch (e) {}
+}
+// the server's voice (pipeline/tts.py), the same as on the computer; this phone's own voice only when the server has
+// none. The sound is unlocked by the Connect tap (phones play nothing before a tap).
+let vctx = null;
+// the time from "play" to sound out of the speaker (the phone's audio buffers), where the browser reports it
+const outLatency = (c) => Math.min(0.5, Math.max(0, (c && (c.outputLatency || c.baseLatency)) || 0));
+const voiceOut = SBVoice({ fetch: (text) => api("tts", { sid, text }), ctx: () => vctx || (vctx = new AudioContext()) });
+const hush = () => { voiceOut.stop(); speechSynthesis.cancel(); };
+function unlockSound() {
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}   // iPhone: heard with the silent switch on
+  try { vctx = vctx || new AudioContext(); vctx.resume();
+        const b = vctx.createBuffer(1, 1, 22050), src = vctx.createBufferSource(); src.buffer = b; src.connect(vctx.destination); src.start(); } catch (e) {}
+  try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}   // the fallback voice too (iOS)
+}
+function speak(text, then, wait) {                    // wait: how long audio not yet made may be waited for
+  const isZh = /[\u3400-\u9fff]/.test(text);
+  const words = text.split(/\s+/).length, units = zhUnits(text); let started = 0, secs = null; const asked = performance.now();
+  voiceOut.say(text, {                                 // with the watchdog in speaker.js: a hung voice never blocks
+    wait,
+    onstart: (d) => { started = performance.now(); secs = d ?? null;
+                      lag = d != null ? 0.05 + outLatency(vctx) : 0.8 * lag + 0.2 * Math.min(0.8, (started - asked) / 1000);
+                      speakingNow = true; tickOnce(); },   // the computer turns the film down
+    onend: (ok) => {
+      const sec = secs ?? (performance.now() - started) / 1000;
+      if (ok && started && isZh) { const r = units / sec; if (r > 1.5 && r < 9) cps = cps ? 0.7 * cps + 0.3 * r : r; }
+      else if (ok && started) { const r = words / sec; if (r > 1.2 && r < 5) wps = wps ? 0.7 * wps + 0.3 * r : r; }
+      speakingNow = false; tickOnce();
+      if (then) then();
+    },
+    onhang: () => status(T("This phone's voice is not responding: close this page and open it again.", "手機的語音沒有反應：請關掉這個頁面再重新打開。")),
+  });
+  $("line").textContent = text;
+}
+let lastStatus = "";
+function status(s) { if (s !== lastStatus) { lastStatus = s; $("status").textContent = s; } }
+
+// ---- the film clock --------------------------------------------------------------------------------------------
+let base = null, rtt = 300, minRtt = 300, lastAnn = null, outWarned = false, polling = false;
+const filmTime = () => (base ? base.t + (base.playing ? ((performance.now() - base.at) / 1000) * base.rate : 0) : null);
+async function tickOnce() {
+  if (!sid) return;
+  const sent = performance.now();
+  const r = await api("phone_tick", { sid, wps, cps, speaking: speakingNow });
+  const now = performance.now(), net = Math.max(0, now - sent - 1000 * (r.proc || 0));   // this answer's own trip
+  rtt = 0.8 * rtt + 0.2 * net; minRtt = Math.min(minRtt * 1.01 + 1, net);
+  if (r.error) {
+    if (r.status === 410) {                          // the computer pressed Stop, or the server restarted
+      sid = null; S = null; base = null; hush(); speaker?.stop();
+      $("ctl").hidden = true; $("askbox").hidden = true; $("pairf").hidden = false;
+      speak(T("The video on the computer stopped. Type the new code to connect again.", "電腦上的口述已經停止，請輸入新的代碼重新連線。"));
+      status(T("Not connected. Type the code under the YouTube video.", "沒有連線。請輸入 YouTube 影片下方的代碼。"));
+    } else status(T("Cannot reach the server. Trying again…", "連不上伺服器，重試中…"));
+    return;
+  }
+  if (r.waiting) { status(T("Connected. Waiting for the video…", "已連線，等待影片…")); return; }
+  // the film time when the answer left the server, plus the half round trip since
+  // (this answer's own trip, not an average; a slow answer says little about the clock: while playing on, the
+  // clock is set again only from answers about as quick as the quickest lately)
+  const t = r.t_now + (r.playing ? (net / 2000) * r.rate : 0), prev = filmTime();
+  const jump = prev == null || Math.abs(t - prev) > 1.2 || !!base?.playing !== !!r.playing || base?.rate !== r.rate;
+  if (prev != null && Math.abs(t - prev) > 1.2 && !r.loading) { hush(); speaker?.stop(); speaker?.rewind(t); }   // a jump
+  if (base?.playing && !r.playing && !held) { hush(); speaker?.stop(); }                     // paused there
+  if (jump || net <= minRtt * 1.5 + 30) base = { t, at: now, playing: r.playing, rate: r.rate };
+  const first = S == null; S = r;
+  for (const text of (speaker?.upcoming(45) || []).slice(0, 4)) voiceOut.load(text);   // the voice for the next lines, made ahead
+  if (first) {                                       // connected: said once; an older announcement is not repeated
+    lastAnn = r.announce?.id ?? null;
+    speak(r.out === "phone"
+      ? T("Connected. Descriptions will play on this phone.", "已連線，口述會在這支手機播放。") + (r.loading ? T(" The video is still being prepared; I will tell you when it is ready.", "影片還在準備中，準備好會告訴你。") : "")
+      : T("Connected. The computer is set to speak the descriptions: under the video, choose Speak on my phone.", "已連線。目前是由電腦播放口述，請在影片下方改選 Speak on my phone。"));
+  } else if (r.out === "phone" && r.announce && r.announce.id !== lastAnn) {
+    lastAnn = r.announce.id; if (!speaker?.speaking) speak(r.announce.text, null, 6000);   // Loading progress, "Ready", …
+  }
+  if (r.out !== "phone" && !outWarned && !first) { outWarned = true; speak(T("The computer is speaking the descriptions now.", "現在改由電腦播放口述。")); }
+  if (r.out === "phone") outWarned = false;
+  status(r.loading ? (r.status || T("Preparing…", "準備中…")) : r.out !== "phone" ? T("The computer speaks the descriptions.", "現在是由電腦播放口述。")
+         : base.playing ? T("Playing.", "播放中。") : held ? T("The film is paused for a description or an answer.", "影片暫停中，說完會繼續播放。") : T("The film is paused.", "影片已暫停。"));
+  $("pp").textContent = base.playing ? T("Pause the film", "暫停影片") : T("Play the film", "播放影片");
+  $("clock").textContent = fmt(filmTime());
+  $("diag").textContent = `film ${fmt(filmTime())} · ${r.lines.length} descriptions · clock ${r.clock_age.toFixed(1)} s old · ` +
+    `round trip ${Math.round(rtt)} ms · voice ${wps ? wps.toFixed(1) : "?"} words/s${cps ? `, ${cps.toFixed(1)} 字/s` : ""} · lag ${lag.toFixed(2)} s`;
+}
+async function poll() {
+  if (polling) return; polling = true;
+  while (sid) { const t0 = performance.now(); await tickOnce(); await new Promise((r) => setTimeout(r, Math.max(100, 400 - (performance.now() - t0)))); }
+  polling = false;
+}
+
+// ---- what to say, and when: speaker.js, the same rules as the extension ------------------------------------------
+let held = false;
+function hold() { held = true; api("remote", { sid, cmd: "hold" }); }
+function release() { if (held) { held = false; api("remote", { sid, cmd: "release" }); } }
+let speaker = null;
+function newSpeaker() {
+  speaker = SBSpeaker({
+    state: () => S, time: filmTime, lang: () => (zhOn() ? "zh" : "en"),
+    active: () => !!S && S.out === "phone" && !S.loading && !!base?.playing && voice,
+    prepared: (t) => !!S?.prepared && t >= S.prepared[0] && t <= S.prepared[1],
+    lag: () => lag, wps: () => wps, cps: () => cps, speak,
+  });
+}
+setInterval(() => speaker?.step(), 100);
+
+// ---- the buttons ---------------------------------------------------------------------------------------------
+$("ask").onclick = () => {
+  hold(); speaker?.stop();
+  $("askbox").hidden = false; $("q").value = "";
+  speak(T("The film is paused. What would you like to know?", "影片暫停了，想問什麼？"), () => $("q").focus());
+};
+async function sendAsk() {
+  const question = $("q").value.trim();
+  if (!question || !sid) return;
+  speak(T("Let me look.", "我看一下。"));
+  const r = await api("ask", { sid, t: filmTime(), question, from_phone: true });
+  speak(r.answer || T("Sorry, no answer right now.", "抱歉，現在回答不了。"), null, 8000);
+  $("q").value = "";
+}
+$("send").onclick = sendAsk;
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") sendAsk(); });
+$("resume").onclick = () => { $("askbox").hidden = true; hush(); release(); };
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SR) {
+  $("mic").hidden = false;
+  $("mic").onclick = () => {
+    const rec = new SR(); rec.lang = zhOn() ? "zh-TW" : "en-US"; rec.interimResults = false;
+    rec.onresult = (e) => { $("q").value = e.results[0][0].transcript; sendAsk(); };
+    rec.onerror = () => speak(T("I did not catch that. You can type the question.", "沒聽清楚，你也可以用打字的。"));
+    hush(); rec.start();
+  };
+}
+$("pp").onclick = () => { if (!sid) return; const playing = base?.playing; held = false; api("remote", { sid, cmd: playing ? "pause" : "play" }); };
+$("voice").onclick = () => {
+  voice = !voice; $("voice").textContent = voice ? T("Descriptions on", "口述開啟") : T("Descriptions off", "口述關閉");
+  $("voice").setAttribute("aria-pressed", String(voice));
+  if (!voice) { hush(); speaker?.stop(); }
+};
+
+// ---- connecting: one tap unlocks speech on the phone, keeps the screen on and joins the session ----------------
+let wake = null;
+async function keepAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && sid) keepAwake(); });
+$("pairf").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  unlockSound(); keepAwake();                        // now, while the tap still counts
+  const code = $("code").value.replace(/\D/g, "");
+  if (code.length !== 4) return speak(T("Please type the 4 digits shown under the YouTube video.", "請輸入 YouTube 影片下方的 4 位數代碼。"));
+  status(T("Connecting…", "連線中…"));
+  const r = await api("pair", { code });
+  if (!r.sid) { status(r.error || T("Could not connect.", "無法連線。")); return speak(r.error || T("Could not connect.", "無法連線。")); }
+  sid = r.sid; S = null; base = null; newSpeaker(); calibrate();
+  $("pairf").hidden = true; $("ctl").hidden = false;
+  poll();
+});
+$("code").focus();
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+# StoryBridge evaluation on the Intel Arc Pro B70 server (Linux). Python 3.11.
+# torch: install the build that matches the server first (CPU is enough for VAD and YOLO at 1 fps;
+# Intel GPU builds: https://pytorch.org/get-started/locally/ -> "XPU").
+numpy
+scipy
+soundfile
+opencv-python-headless>=4.8,<5      # YuNet / SFace face models
+silero-vad                           # speech detection (dialogue vs silence)
+scenedetect[opencv]                  # shot boundaries
+ultralytics                          # YOLO11n people / objects (or the server's built-in YOLO, see README)
+scikit-learn                         # face clustering
+edge-tts                             # narrator voice for described videos (needs internet)
+faster-whisper                       # transcribe.py: dialogue words, to learn character names
+# optional
+sentence-transformers                # content similarity in evaluate.py (falls back to word F1 without it)
+yt-dlp                               # fetch_videos.py, only if you decide to download the test videos
+# Intel GPU for the small models, voiceprints, Traditional Chinese (installed by b70/gpu_setup.sh):
+# optimum-intel[openvino]   OpenVINO runtime + exporter (YOLO, Whisper, WeSpeaker on the Arc GPU)
+# openvino-genai            Whisper pipeline on the GPU
+# opencc-python-reimplemented   Simplified -> Taiwan Traditional characters and words
