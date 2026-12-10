@@ -410,6 +410,7 @@
           Scan this code with the phone's camera, or open <span id="sb-purl" class="mono"></span> on the phone and type the code
           <b id="sb-code" class="code"></b>.<br><span id="sb-pst">Waiting for the phone…</span></div>
       </div>
+      <button type="button" id="sb-keep" hidden>Keep preparing in the background (share this tab)</button>
       <p class="st" id="sb-status" role="status">With Auto-start on, this video is sent to the StoryBridge server for description; otherwise nothing is sent until you press Start.</p>
       <p class="dg" id="sb-diag"></p>
       <p class="now" id="sb-now" aria-live="polite"></p>
@@ -628,6 +629,15 @@
     // ready before: no share needed (and none asked next time); to be prepared (a newer server): asked next time
     try { ses.cached ? localStorage.setItem(`sb-ready-${videoId}`, "1") : localStorage.removeItem(`sb-ready-${videoId}`); } catch (e) {}
     if (ses.cached) endKeepAlive();
+    // the film was ready before but this server prepares it again (a newer version): the Start click skipped the
+    // share, so it is asked now (still within the click), else one click on this button asks it
+    if (!ses.cached && !keepWanted && !keepAliveOn()) {
+      askKeepAlive(videoId, true);
+      if (!keepWanted) {
+        const kb = $("sb-keep"); kb.hidden = false;
+        kb.onclick = () => { askKeepAlive(videoId, true); kb.hidden = true; };
+      }
+    }
     // Start always means the film from 0:00: YouTube resumes where this account last stopped (watch history),
     // which would begin the descriptions mid-film without the story before it
     if (video.currentTime > 0.5) { quietSeek = true; video.currentTime = 0; }   // quietSeek only if a seek will fire
@@ -719,7 +729,7 @@
     // the share ended by the viewer (Chrome's "Stop sharing") while the tab is hidden: as before
     document.addEventListener("sb-keep-end", hidePause);
     function endLoading(say) {
-      loading = false; endKeepAlive();
+      loading = false; endKeepAlive(); $("sb-keep").hidden = true;
       try { localStorage.setItem(`sb-ready-${videoId}`, "1"); } catch (e) {}
       if (speed > 0.05) try { localStorage.setItem("sb-pace", String(speed)); } catch (e) {}
       if (finStart && target - p0 > 300) try {       // a whole film's finishing, measured: the next estimate uses it
@@ -1328,7 +1338,7 @@
 
     return {
       stop() {
-        stopped = true; clearInterval(localTimer); clearInterval(tickTimer); endKeepAlive();
+        stopped = true; clearInterval(localTimer); clearInterval(tickTimer); endKeepAlive(); $("sb-keep").hidden = true;
         hush(); duck(false); cap?.stop();
         chrome.runtime.onMessage.removeListener(onScoutMsg);
         try { chrome.runtime.sendMessage({ type: "scout-close" }, () => void chrome.runtime.lastError); } catch (e) {}

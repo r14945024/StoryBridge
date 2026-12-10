@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "StoryBridge: AI audio description for YouTube",
-  "version": "0.24.0",
+  "version": "0.24.1",
   "description": "Spoken descriptions of what is on screen, in the gaps between dialogue, on this computer or on your phone. Live, Loading and cached modes.",
   "permissions": [
     "storage"

@@ -155,6 +155,7 @@ def no_new_names(en, zh, names=()):
     ("輪椅上的小美" → "輪椅上的人")."""
     for n in names:
         if n and zh and n in zh and n not in en:
+            zh = re.sub(rf"([喊叫])(著)?{re.escape(n)}", r"\1\2名字", zh)     # "喊著小美" (the English: "calls out")
             zh = zh.replace("的" + n, "的人").replace(n, "他").replace("他和他", "兩人")
     return zh
 

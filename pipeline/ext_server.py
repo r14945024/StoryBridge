@@ -63,6 +63,20 @@ or bending is not falling; sitting or lying down slowly is not collapsing; a sad
 crying (crying needs tears or a crying face); handing or putting down is not throwing; liquid thrown at a person is not
 that person spitting or vomiting.
 Answer with JSON only: {{"shown": "yes" | "no" | "unclear"}}"""
+# v92: asked "do these frames show it?", the model said yes to "阿珠 collapses to the ground" at 17:56: it was 小美
+# sitting down. Shown the claim, it agrees. So the second look is blind: what do the people do (the claim not shown),
+# and the claim stands only if that answer has the same kind of action
+BIG_BLIND = """The {n} pictures are frames of one film shot, in order, about a second apart. In one short sentence, say
+what the people in them do: the main action only, as plainly as it is seen (sits down, bends over, lies down, falls,
+cries, hits, throws, eats…). No guesses about feelings or what happens next."""
+BIG_KINDS = [   # the claim's verb -> what the blind answer must also say
+    (r"fall|fell|collaps|faint|tumbl|slump", r"\b(?:fall\w*|fell|collaps\w*|faint\w*|tumbl\w*|slump\w*|drops? to|crumpl\w*)\b"),
+    (r"cr(?:y|ies|ying)|sob|weep|tear", r"\b(?:cr(?:y|ies|ying)|sob\w*|weep\w*|tears?)\b"),
+    (r"hit|slap|punch|kick", r"\b(?:hit\w*|slap\w*|punch\w*|kick\w*|strik\w*|struck|beat\w*)\b"),
+    (r"throw|threw|toss|splash", r"\b(?:throw\w*|threw|thrown|toss\w*|fling\w*|flung|hurl\w*|splash\w*|pour\w*)\b"),
+    (r"spit|vomit", r"\b(?:spit\w*|vomit\w*|throws? up)\b"),
+    (r"die|dead|dying", r"\b(?:die\w*|dead|dying|lifeless|motionless|not moving|unmoving|limp)\b"),
+]
 # the same writing said again: a banner read and again, worse, a minute later; "集", then "集中精神" seconds later,
 # and "精神集". Once is enough: the fuller reading is said, the others held
 WRITING_AGAIN = 300.0      # s
@@ -327,6 +341,7 @@ text in any strip: a line of letters or Chinese characters (a subtitle)? Answer 
 ASR_PIECE = 4.0            # seconds: voice is checked for words in parts this long (a bleat beside a word is not one)
 STREAM_WORKERS = 8         # descriptions asked at once (the model server batches them; each line asks 6–10 questions)
 END_WAIT = 3600.0          # s: a safety only: the film starts when the story, names, review and Chinese are done ("來不及，就完成再播")
+END_TAIL, END_IDLE = 15.0, 20.0   # s: the end's missing tail taken as arrived (end_fill)
 END_SLACK = 4.0            # how far before the end a capture counts as complete (see update_speech)
 # Names heard in the dialogue given to faces: off. On a test film it twice gave "Tom" to the one-eyed
 # captain (the camera is on whoever SAYS a name) and the soldiers; a wrong name misleads more than a look label does.
@@ -346,7 +361,8 @@ camera saw in it (each: a number and id, how they look, when they are on screen,
 said while they were on screen). The picture shows each person, with the same number. Give each person their
 character's name, ONLY when it is clear from the text and the picture (age, sex, role, what they do or wear, who they
 are with, being called by the name). If unsure, null. Two people may be the same character at two ages: then write
-"young NAME" and "old NAME". Use only names written in the text, exactly as written.
+"young NAME" and "old NAME". One character may also be two of these people (the same face in other clothes, a hat
+or other light): give both the name. Use only names written in the text, exactly as written.
 
 TEXT:
 {page}
@@ -377,7 +393,7 @@ the right name (exactly as in Characters), or null if the description and the di
 lines then say only "he" or "she": a wrong name is worse than none). Two people may not have the same name.
 Answer with JSON only: {{"P3": {{"name": "NAME or null", "why": "a few words"}}}}"""
 OLD_MODEL = "Qwen/Qwen3-VL-8B-Instruct"   # caches made before the model was recorded
-CACHE_VERSION = 91          # bump when the timing or analysis changes: older caches are analysed again
+CACHE_VERSION = 93          # bump when the timing or analysis changes: older caches are analysed again
 
 
 class FrameCap:
@@ -491,6 +507,8 @@ class Stream(ls.Live):
     # ---- what the scout sent ------------------------------------------------------------------------------
     def feed(self, frames, audio):
         now = time.time()
+        if frames or audio:
+            self.last_feed = now
         if now - getattr(self, "_said", 0) > 30:          # what arrives, in the terminal: first batch, then every 30 s
             self._said = now
             print(f"[{self.video_id}] batch: {len(frames)} frames, {len(audio)} sound chunks · "
@@ -562,8 +580,26 @@ class Stream(ls.Live):
         return min(self.duration, self.covered_to(self.have_frame, t), self.covered_to(self.have_audio, t))
 
     # ---- Live hooks ----------------------------------------------------------------------------------------
+    def end_fill(self):
+        """The film's last seconds that never arrive: v91 stopped at 26:53 of 26:58 (pictures and sound in to about
+        there, the player stopped short of the end) and "finishing the story" waited for them for ever. Once what
+        has arrived reaches within END_TAIL s of the end and nothing has come for END_IDLE s, the rest is taken as
+        arrived: no picture there, silence (analysis moves on over a hole as it does elsewhere)."""
+        if getattr(self, "_end_filled", False):
+            return
+        edge = self.received_to(self.cursor)
+        if edge < self.duration - END_TAIL or time.time() - getattr(self, "last_feed", time.time()) < END_IDLE:
+            return
+        a = int(edge / SLOT)
+        with self.feed_lock:
+            self.have_frame[a:] = True
+            self.have_audio[a:] = True
+        self._end_filled = True
+        self.note(f"the last {self.duration - edge:.1f} s never arrived (nothing for {END_IDLE:.0f} s): taken as the end")
+
     def horizon(self):
         """As far as the scout has delivered both pictures and sound, from where analysis stands."""
+        self.end_fill()
         start = max(self.cursor, self.now())
         return min(self.duration, self.now() + self.ahead, self.received_to(start),
                    self.covered_to(self.have_audio, self.vad_until))
@@ -651,6 +687,9 @@ class Stream(ls.Live):
                 subj, obj, pos = ("she", "her", "her") if she else ("he", "him", "his") if he else ("someone", "someone", "someone's")
                 new = re.sub(rf"^{re.escape(n)}'s\b", pos.capitalize(), new)
                 new = re.sub(rf"^{re.escape(n)}\b", subj.capitalize(), new)
+                # the subject of a later clause ("while 阿明 stands" became "while him stands", v92)
+                new = re.sub(rf"\b(while|as|and|when|then|but|because|after|before|until|so|where|whom?) {re.escape(n)}\b(?!'s)",
+                             rf"\1 {subj}", new)
                 new = re.sub(rf"{re.escape(n)}'s\b", pos, new)
                 new = new.replace(n, obj)
             if new != l["text"]:
@@ -669,9 +708,17 @@ class Stream(ls.Live):
         imgs = [im for im in (self.frame(l["seen"] + d) for d in (-1, 0, 1, 2)) if im is not None]
         if len(imgs) < 2:
             return "unclear"
+        kind = next((k for v, k in BIG_KINDS if re.search(v, verb, re.I)), None)
         try:
+            if kind:                                  # blind: the claim is not shown to the model (see BIG_BLIND)
+                r = ls.backends.vlm(self.model, BIG_BLIND.format(n=len(imgs)), [ae.jpg(im, 768) for im in imgs],
+                                    max_tokens=80, temperature=0.0).strip()
+                if not r:
+                    raise ValueError("empty answer")
+                (l.setdefault("evidence", {})).setdefault("checks", []).append(f"seen again, blind: {r[:160]}")
+                return "yes" if re.search(kind, r, re.I) else "no"
             r = ls.backends.vlm(self.model, BIG_CHECK.format(n=len(imgs), text=l["text"], verb=verb),
-                                [ae.jpg(im, 768) for im in imgs], max_tokens=20, temperature=0.0)
+                                [ae.jpg(im, 768) for im in imgs], max_tokens=80, temperature=0.0)
             v = str(json.loads(re.search(r"\{.*\}", r, re.S).group(0)).get("shown", "")).lower()
         except Exception as e:
             self.note(f"big-claim check: no answer ({e})")
@@ -849,6 +896,14 @@ class Stream(ls.Live):
             self.finish_lines()
         except Exception as e:                        # evidence and loudness are extras: never stop the cache
             self.note(f"evidence/loudness error: {e}")
+        # the Chinese names no one the English does not, whatever path made it (v92: a single-line translation and a
+        # line un-named after it was translated kept 「小美躺在枕頭上」 for "A woman lies on a pillow")
+        cast_names = sorted({p["name"] for p in self.cast.people if p.get("name")})
+        for l in self.lines:
+            en = f"{l.get('say') or ''} {l.get('text') or ''}"
+            for k in ("zh", "say_zh"):
+                if l.get(k):
+                    l[k] = zh.no_new_names(en, l[k], cast_names)
         keep = [{k: l.get(k) for k in ("id", "text", "say", "seen", "key", "recap", "say_at", "dur", "zh", "zh_of", "say_zh",
                                        "over_quiet", "must", "rescued_from", "importance", "history", "reviewed",
                                        "evidence", "renamed_from", "revised_from", "redundant", "duck")}
@@ -1710,8 +1765,15 @@ class Stream(ls.Live):
         for pid, u in uses.items():
             for _, n in u:
                 faces_of.setdefault(n, set()).add(pid)
+        cast_name = {p["id"]: p.get("name") for p in self.cast.people}
+        # one name on two faces is a conflict only if the two are ever on screen together: else it is one character
+        # split in two face groups (v92: 小美 sick in bed, P62, and with her oxygen tube, P170: the check took her
+        # name out of 8:07, 14:11, 14:19 and 17:38, and the one-name-one-face answer could keep it for one only)
+        ons = [set(f.get("people") or []) for f in list(self.frames.values())]
+        together = lambda ps: any(a in o and b in o for o in ons for a in ps for b in ps if a != b)
         odd = {pid for pid, u in uses.items() if len({n for _, n in u}) > 1} | \
-              {pid for n, ps in faces_of.items() if len(ps) > 1 for pid in ps}
+              {pid for n, ps in faces_of.items() if len(ps) > 1 and not all(cast_name.get(x) == n for x in ps)
+               and together(ps) for pid in ps}       # two face groups the cast names alike are one character
         if not odd:
             return self.note("name check: every person keeps one name")
         said = self.said()
@@ -1797,7 +1859,7 @@ class Stream(ls.Live):
         parts, cur, n = [], [], 0.0
         for t, x in events:
             row = f"({fm(t)}) {x}"
-            if cur and n + tokens(row) > budget * 0.8:
+            if cur and n + tokens(row) > budget * 0.6:   # smaller parts: the estimate runs low on mixed text
                 parts.append(cur); cur, n = [], 0.0
             cur.append((t, row)); n += tokens(row) + 1
         if cur:
@@ -1806,7 +1868,10 @@ class Stream(ls.Live):
         for part in parts:
             t0 = part[0][0]
             before = [f"({fm(t)}) {x}" for t, x in events if t0 - 60 <= t < t0]
-            items += self.ask_json(fill(fit("\n".join(before + [r for _, r in part]), budget)), 1600).get("revisions", [])
+            try:                                     # one part refused (HTTP 400: a test film, v93) loses only that part
+                items += self.ask_json(fill(fit("\n".join(before + [r for _, r in part]), budget)), 1600).get("revisions", [])
+            except Exception as e:
+                self.note(f"revision pass, part from {fm(t0)}: {e} (about {tokens(fill(''))+budget:.0f} tokens asked)")
         report, done = [], 0
         for it in items:
             try:
@@ -2200,7 +2265,27 @@ Base the story on the description, the dialogue and what is seen only; do not in
         by = {}
         for k, n in ok.items():
             by.setdefault(n.lower(), []).append(k)
-        got = {k: n for k, n in ok.items() if len(by[n.lower()]) == 1}   # a name the model gave twice: nobody's
+        # a name the model gave twice: one character in two face groups (another outfit, a hat, other light: 小美 with
+        # and without her yellow hat) when those faces are never on screen together; else nobody's (v91 dropped
+        # 小美 from every line said)
+        both = lambda a, b: any(a in set(f.get("people") or []) and b in set(f.get("people") or [])
+                                for f in self.frames.values())
+        got = {k: n for k, n in ok.items()
+               if len(by[n.lower()]) == 1 or not any(both(k, j) for j in by[n.lower()] if j != k)}
+        # one character, two face groups the model named only once (v91: 小美 with her yellow hat, P63, named; the
+        # same 小美 in her two-tone jacket, P99, left null): a face with no name that speaks with the voice of a named
+        # face, is never on screen with it and is of the same sex, takes that name
+        sex = lambda k: (lambda lab: "w" if re.search(r"\b(?:woman|girl)\b", lab) else "m" if re.search(r"\b(?:man|boy)\b", lab)
+                         else None)(next((q.get("label") or "" for q in cast if q["id"] == k), ""))
+        for v, ps in getattr(self, "voice_people", {}).items():
+            named = [c for c in ps if c in got]
+            if len(named) != 1:
+                continue
+            for c in ps:
+                if c not in got and c in {q["id"] for q in cast} and not both(c, named[0]) and \
+                        sex(c) is not None and sex(c) == sex(named[0]):
+                    got[c] = got[named[0]]
+                    self.note(f"voice: {c} speaks with the voice of {named[0]}, never with them → {got[c]}")
         self.name_evidence = {"wikipedia": page["url"], "people": rows, "answer": ans[:600], "kept": got}
         self.note(f"names from the text: {got or 'none'}")
         self.give_names(got, cast)
