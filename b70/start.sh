@@ -65,7 +65,7 @@ if [ -n "$want" ] && ! { vlm_ready && [ "${STORYBRIDGE_VLM_MODEL:-}" = "$want" ]
   echo "== 1/2 啟動模型 $want（第一次要下載和編譯，可能 10–30 分鐘；之後幾分鐘）"
   bash "$B70/vlm.sh" stop >/dev/null 2>&1
   VLM_MODEL=$want VLM_TP=$TP VLM_EXTRA=$EXTRA VLM_GPU_UTIL=$UTIL VLM_IMAGES=$IMAGES VLM_SCHED=$SCHED bash "$B70/vlm.sh" start || {
-    echo "模型沒有啟動成功。把這個指令的輸出貼給 Claude：docker logs storybridge-vlm 2>&1 | tail -60"; exit 1; }
+    echo "模型沒有啟動成功。看錯誤訊息：docker logs storybridge-vlm 2>&1 | tail -60"; exit 1; }
   source "$VLM_ENV"
 else
   echo "== 1/2 模型已經在跑：${STORYBRIDGE_VLM_MODEL:-?}"

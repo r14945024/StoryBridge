@@ -8,7 +8,7 @@ miss() { echo "MISS $*"; ok=0; }
 
 [ -n "${VIRTUAL_ENV:-}" ] && echo "ok   Python 環境 $(python --version 2>&1)" || miss "Python 環境 → bash b70/setup.sh"
 for b in ffmpeg ffprobe; do
-  command -v $b >/dev/null && echo "ok   $b" || miss "$b → sudo apt install -y ffmpeg，或見 b70/使用說明.md「ffmpeg」"
+  command -v $b >/dev/null && echo "ok   $b" || miss "$b → sudo apt install -y ffmpeg，或見 README.md「ffmpeg」"
 done
 for f in yunet.onnx sface.onnx yolo11n.pt; do
   [ -f "$MODELS/$f" ] && echo "ok   模型 $f" || miss "模型 $MODELS/$f → bash b70/setup.sh"

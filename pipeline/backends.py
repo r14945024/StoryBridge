@@ -37,7 +37,7 @@ THINK = re.compile(r"(?s)^.*?</think>")              # a model that thinks anywa
 
 
 # what the model is asked, by kind (the function that asked): calls, pictures, seconds waited. The cost of a film,
-# measured (docs/效能分析與優化計畫.md): which questions to merge, thin out or move to another model
+# measured: which questions to merge, thin out or move to another model
 STATS, _STATS_LOCK = {}, threading.Lock()
 
 

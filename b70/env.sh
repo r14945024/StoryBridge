@@ -8,5 +8,5 @@ source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 cd "$MVP"
 echo "StoryBridge @ $MVP"
 [ -n "${VIRTUAL_ENV:-}" ] && echo "  Python 環境  ok ($VIRTUAL_ENV)" || echo "  Python 環境  尚未建立 → bash b70/setup.sh"
-command -v ffmpeg >/dev/null && echo "  ffmpeg      ok" || echo "  ffmpeg      缺少 → 見 b70/使用說明.md「ffmpeg」"
+command -v ffmpeg >/dev/null && echo "  ffmpeg      ok" || echo "  ffmpeg      缺少 → 見 README.md「ffmpeg」"
 if vlm_ready; then echo "  模型服務     ok ($STORYBRIDGE_VLM_MODEL)"; else echo "  模型服務     未啟動 → bash b70/vlm.sh start"; fi
