@@ -16,11 +16,13 @@ StoryBridge 為 YouTube 影片產生**口述影像**：在對白空檔用語音�
 | 工作 | 模型 | 執行位置 |
 |---|---|---|
 | 看畫面寫句子、查核、劇情、人名、翻譯、問答 | Qwen3.5-27B-FP8 | vLLM（Intel XPU 映像 `vllm/vllm-openai-xpu`），**兩張 B70 tensor parallel**（`--tensor-parallel-size 2`） |
-| 物件查核 | YOLO11n | OpenVINO，B70 |
+| 物件查核 | YOLO11n | OpenVINO，B70：每張 20.7 → 3.9 ms（**快 5.3 倍**） |
 | 判斷聲音裡有沒有真的字 | distil-whisper large-v3 | OpenVINO GenAI，B70 |
-| 聲紋（誰在說話） | WeSpeaker ResNet34-LM | OpenVINO，B70 |
+| 聲紋（誰在說話） | WeSpeaker ResNet34-LM | OpenVINO，B70：每句 5.0 → 2.2 ms（**快 2.3 倍**），結果和 CPU 相同 |
 | 臉部偵測與辨識 | YuNet + SFace | OpenCV DNN，CPU（B70 的 Xe2 不支援 OpenCV OpenCL DNN 需要的 subgroup 8） |
 | 語音偵測 | silero VAD | CPU（32 ms 的小片段逐段處理，搬到 GPU 反而更慢） |
+
+小模型的數字是 `bash b70/gpu_check.sh` 的實測：同一份輸入在 CPU 和 B70 各跑一次，比較速度和結果。
 
 模型可以換：`bash b70/start.sh 8b | 9b | 27b | 35b`。27B 和 35B-A3B 用兩張卡，9B 和 8B 用一張卡。
 

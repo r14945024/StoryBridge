@@ -216,6 +216,15 @@ bash b70/show.sh           # 即時檢視：兩張卡、模型伺服器、StoryB
 | Audio Spectrogram Transformer | 聲音事件 | CPU（transformers） |
 | edge-tts | 語音 | 雲端服務（伺服器需要能上網） |
 
+**小模型實測**（`bash b70/gpu_check.sh`，40 張畫面，同一份輸入在 CPU 和 B70 各跑一次）：OpenVINO 看得到 `CPU`、`GPU.0`、`GPU.1` 兩張 B70，小模型用 `GPU.0`。
+
+| 模型 | CPU | B70 | 加速 | 結果一致性 |
+|---|---|---|---|---|
+| YOLO11n | 20.7 ms／張 | 3.9 ms／張 | 5.3 倍 | 95% 的畫面人數相同 |
+| WeSpeaker 聲紋 | 5.0 ms／句 | 2.2 ms／句 | 2.3 倍 | 向量相同（cos 1.000） |
+| YuNet + SFace | 56.0 ms／張 | 不使用 | – | 見上表說明 |
+| distil-whisper large-v3 | – | OpenVINO 匯出 | – | `asr.py` 使用 |
+
 vLLM 設定：`--max-model-len 8192`、每個問題最多 4 張圖、`--enforce-eager`、`--async-scheduling`，映像為 `vllm/vllm-openai-xpu`。也可以改用優先順序排程（`VLM_SCHED=priority`），讓純文字問題排在看畫面的問題前面。
 
 ### 實測

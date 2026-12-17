@@ -6,7 +6,7 @@ Checks, each GPU path against its CPU path on the same input:
   YOLO11n      PyTorch on the CPU      vs  OpenVINO export on the GPU      (ms per frame, same detections?)
   YuNet+SFace  OpenCV DNN on the CPU   vs  OpenCV DNN on OpenCL (GPU)      (ms per frame, same face vectors?)
   voiceprint   OpenVINO on the CPU     vs  OpenVINO on the GPU             (ms per line, same vectors?)
-  Whisper      model export present?   (timed by transcribe.py itself: it prints the seconds per run)
+  Whisper      model export present?   (asr.py uses it: words or not, for films without captions)
 Silero VAD stays on the CPU on purpose: it reads 32-ms pieces one after another with a state carried between
 them; each piece is far too small for the GPU (copying it there costs more than computing it).
 Writes the numbers to accel_check.json next to the models.
@@ -132,8 +132,8 @@ def main():
         rows.append({"model": "voiceprint (WeSpeaker)", "cpu_ms": None, "agree": f"{MODELS / voices.VOICE_FILE} missing: bash b70/gpu_setup.sh"})
 
     wh = MODELS / "distil-large-v3-ov"
-    rows.append({"model": "Whisper distil-large-v3", "agree": "GPU export ready (transcribe.py uses it)" if wh.exists() else
-                 "no GPU export: transcribe.py stays on the CPU (bash b70/gpu_setup.sh makes it)"})
+    rows.append({"model": "Whisper distil-large-v3", "agree": "GPU export ready (asr.py uses it)" if wh.exists() else
+                 "no GPU export: asr.py stays on the CPU (bash b70/gpu_setup.sh makes it)"})
 
     print(f"\n{'model':26} {'CPU ms':>8} {'GPU ms':>8} {'speed-up':>9}  check")
     for r in rows:
